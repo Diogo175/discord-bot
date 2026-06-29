@@ -1,7 +1,17 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import Groq from "groq-sdk";
 
-const genAI = new GoogleGenerativeAI(process.env["GEMINI_API_KEY"] ?? "");
-const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash" });
+const groq = new Groq({ apiKey: process.env["GROQ_API_KEY"] });
+const MODEL = "llama-3.3-70b-versatile";
+
+async function ask(prompt: string): Promise<string> {
+  const res = await groq.chat.completions.create({
+    model: MODEL,
+    messages: [{ role: "user", content: prompt }],
+    response_format: { type: "json_object" },
+    max_tokens: 4000,
+  });
+  return res.choices[0]?.message?.content ?? "{}";
+}
 
 export interface ServerTemplate {
   serverName: string;
@@ -69,21 +79,15 @@ Rules:
 - Create 5-8 roles (always include Admin, Moderator, and Member as base roles)
 - Create 4-8 categories with 2-5 channels each
 - Channel types: "text", "voice", "announcement", "forum"
-- Colors must be valid decimal integers for RGB hex colors (e.g. 16734003 for #FF5733, 3447003 for #3498DB)
+- Colors must be decimal integers (e.g. 16734003 for red, 3447003 for blue, 5763719 for green)
 - Channel names must be lowercase with hyphens, no spaces
 - Category names should be UPPERCASE
 - Make it specific and useful for the theme
 - Include both text and voice channels
-- Permissions array should use Discord.js PermissionFlagsBits key names like "SendMessages", "ReadMessageHistory", "ViewChannel", "ManageMessages", "Administrator", "BanMembers", "KickMembers", "ManageChannels", "ManageGuild", "MentionEveryone"
-- Return ONLY valid JSON, no markdown, no code fences, no explanation`;
+- Permissions array should use Discord.js PermissionFlagsBits key names like "SendMessages", "ReadMessageHistory", "ViewChannel", "ManageMessages", "Administrator", "BanMembers", "KickMembers", "ManageChannels", "ManageGuild"
+- Return ONLY valid JSON`;
 
-  const result = await model.generateContent(prompt);
-  const text = result.response.text().trim();
-
-  // Strip markdown code fences if model adds them anyway
-  const json = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-
-  return JSON.parse(json) as ServerTemplate;
+  return JSON.parse(await ask(prompt)) as ServerTemplate;
 }
 
 export async function generateSingleRole(description: string): Promise<{
@@ -94,7 +98,7 @@ export async function generateSingleRole(description: string): Promise<{
   permissions: string[];
   description: string;
 }> {
-  const prompt = `Generate a Discord role for: "${description}". Return JSON only (no markdown, no code fences):
+  const prompt = `Generate a Discord role for: "${description}". Return JSON only:
 {
   "name": "Role Name",
   "color": 16734003,
@@ -105,10 +109,7 @@ export async function generateSingleRole(description: string): Promise<{
 }
 Color must be a decimal integer (e.g. 16734003 for red, 3447003 for blue, 5763719 for green).`;
 
-  const result = await model.generateContent(prompt);
-  const text = result.response.text().trim();
-  const json = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  return JSON.parse(json);
+  return JSON.parse(await ask(prompt));
 }
 
 export async function generateSingleChannel(description: string): Promise<{
@@ -117,7 +118,7 @@ export async function generateSingleChannel(description: string): Promise<{
   topic: string;
   description: string;
 }> {
-  const prompt = `Generate a Discord channel for: "${description}". Return JSON only (no markdown, no code fences):
+  const prompt = `Generate a Discord channel for: "${description}". Return JSON only:
 {
   "name": "channel-name",
   "type": "text",
@@ -126,8 +127,5 @@ export async function generateSingleChannel(description: string): Promise<{
 }
 Types: text, voice, forum, announcement. Name must be lowercase with hyphens only.`;
 
-  const result = await model.generateContent(prompt);
-  const text = result.response.text().trim();
-  const json = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  return JSON.parse(json);
+  return JSON.parse(await ask(prompt));
 }
