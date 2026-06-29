@@ -1,8 +1,7 @@
-import OpenAI from "openai";
+import { GoogleGenerativeAI } from "@google/generative-ai";
 
-const openai = new OpenAI({
-  apiKey: process.env["OPENAI_API_KEY"],
-});
+const genAI = new GoogleGenerativeAI(process.env["GEMINI_API_KEY"] ?? "");
+const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
 
 export interface ServerTemplate {
   serverName: string;
@@ -44,7 +43,7 @@ Return a JSON object with this exact structure:
   "roles": [
     {
       "name": "Role Name",
-      "color": 0xFF5733,
+      "color": 16734003,
       "hoist": true,
       "mentionable": true,
       "permissions": ["SendMessages", "ReadMessageHistory", "ViewChannel"],
@@ -70,23 +69,65 @@ Rules:
 - Create 5-8 roles (always include Admin, Moderator, and Member as base roles)
 - Create 4-8 categories with 2-5 channels each
 - Channel types: "text", "voice", "announcement", "forum"
-- Colors must be valid hex numbers (e.g., 0xFF5733, 0x3498DB)
+- Colors must be valid decimal integers for RGB hex colors (e.g. 16734003 for #FF5733, 3447003 for #3498DB)
 - Channel names must be lowercase with hyphens, no spaces
 - Category names should be UPPERCASE
 - Make it specific and useful for the theme
 - Include both text and voice channels
 - Permissions array should use Discord.js PermissionFlagsBits key names like "SendMessages", "ReadMessageHistory", "ViewChannel", "ManageMessages", "Administrator", "BanMembers", "KickMembers", "ManageChannels", "ManageGuild", "MentionEveryone"
-- Return ONLY valid JSON, no markdown or explanation`;
+- Return ONLY valid JSON, no markdown, no code fences, no explanation`;
 
-  const response = await openai.chat.completions.create({
-    model: "gpt-4o",
-    messages: [{ role: "user", content: prompt }],
-    response_format: { type: "json_object" },
-    max_tokens: 4000,
-  });
+  const result = await model.generateContent(prompt);
+  const text = result.response.text().trim();
 
-  const content = response.choices[0]?.message?.content;
-  if (!content) throw new Error("No response from AI");
+  // Strip markdown code fences if model adds them anyway
+  const json = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
 
-  return JSON.parse(content) as ServerTemplate;
+  return JSON.parse(json) as ServerTemplate;
+}
+
+export async function generateSingleRole(description: string): Promise<{
+  name: string;
+  color: number;
+  hoist: boolean;
+  mentionable: boolean;
+  permissions: string[];
+  description: string;
+}> {
+  const prompt = `Generate a Discord role for: "${description}". Return JSON only (no markdown, no code fences):
+{
+  "name": "Role Name",
+  "color": 16734003,
+  "hoist": true,
+  "mentionable": false,
+  "permissions": ["SendMessages", "ReadMessageHistory", "ViewChannel"],
+  "description": "What this role is for"
+}
+Color must be a decimal integer (e.g. 16734003 for red, 3447003 for blue, 5763719 for green).`;
+
+  const result = await model.generateContent(prompt);
+  const text = result.response.text().trim();
+  const json = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  return JSON.parse(json);
+}
+
+export async function generateSingleChannel(description: string): Promise<{
+  name: string;
+  type: string;
+  topic: string;
+  description: string;
+}> {
+  const prompt = `Generate a Discord channel for: "${description}". Return JSON only (no markdown, no code fences):
+{
+  "name": "channel-name",
+  "type": "text",
+  "topic": "Channel topic",
+  "description": "What this channel is for"
+}
+Types: text, voice, forum, announcement. Name must be lowercase with hyphens only.`;
+
+  const result = await model.generateContent(prompt);
+  const text = result.response.text().trim();
+  const json = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  return JSON.parse(json);
 }

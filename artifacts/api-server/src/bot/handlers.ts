@@ -6,12 +6,9 @@ import {
   ColorResolvable,
   GuildChannelTypes,
 } from "discord.js";
-import { generateServerTemplate } from "./ai.js";
+import { generateServerTemplate, generateSingleRole, generateSingleChannel } from "./ai.js";
 import { applyServerTemplate } from "./setup.js";
 import { logger } from "../lib/logger.js";
-import OpenAI from "openai";
-
-const openai = new OpenAI({ apiKey: process.env["OPENAI_API_KEY"] });
 
 export async function handleSetupServer(interaction: ChatInputCommandInteraction): Promise<void> {
   const theme = interaction.options.getString("theme", true);
@@ -31,9 +28,7 @@ export async function handleSetupServer(interaction: ChatInputCommandInteraction
 
     await interaction.editReply(`✅ **Structure generated!** Now building **${template.serverName}**...\n\n_Creating roles and channels — please wait..._`);
 
-    let progressMsg = "";
     await applyServerTemplate(guild, template, async (msg) => {
-      progressMsg = msg;
       try {
         await interaction.editReply(msg);
       } catch (_) {}
@@ -45,7 +40,7 @@ export async function handleSetupServer(interaction: ChatInputCommandInteraction
       `• **${template.roles.length}** roles\n` +
       `• **${template.categories.length}** categories\n` +
       `• **${template.categories.reduce((sum, c) => sum + c.channels.length, 0)}** channels\n\n` +
-      `Check the channels list and a summary has been posted in the first text channel!`
+      `Check the channels list — a summary has been posted in the first text channel!`
     );
   } catch (err) {
     logger.error({ err }, "setup-server failed");
@@ -66,7 +61,9 @@ export async function handlePreviewServer(interaction: ChatInputCommandInteracti
     const rolesText = template.roles.map((r) => `• **${r.name}** — ${r.description}`).join("\n");
     const categoriesText = template.categories
       .map((c) => {
-        const channels = c.channels.map((ch) => `  ↳ ${ch.type === "voice" ? "🔊" : ch.type === "forum" ? "💬" : "#"} ${ch.name}`).join("\n");
+        const channels = c.channels
+          .map((ch) => `  ↳ ${ch.type === "voice" ? "🔊" : ch.type === "forum" ? "💬" : "#"} ${ch.name}`)
+          .join("\n");
         return `**${c.name}**\n${channels}`;
       })
       .join("\n\n");
@@ -103,24 +100,7 @@ export async function handleAddRole(interaction: ChatInputCommandInteraction): P
   try {
     await interaction.editReply("🤖 Generating role...");
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o",
-      messages: [{
-        role: "user",
-        content: `Generate a Discord role for: "${description}". Return JSON only:
-{
-  "name": "Role Name",
-  "color": 0xFF5733,
-  "hoist": true,
-  "mentionable": false,
-  "permissions": ["SendMessages", "ReadMessageHistory", "ViewChannel"],
-  "description": "What this role is for"
-}`
-      }],
-      response_format: { type: "json_object" },
-    });
-
-    const roleData = JSON.parse(response.choices[0]?.message?.content ?? "{}");
+    const roleData = await generateSingleRole(description);
 
     let bits = BigInt(0);
     for (const perm of (roleData.permissions ?? []) as string[]) {
@@ -170,23 +150,7 @@ export async function handleAddChannel(interaction: ChatInputCommandInteraction)
   try {
     await interaction.editReply("🤖 Generating channel...");
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o",
-      messages: [{
-        role: "user",
-        content: `Generate a Discord channel for: "${description}". Return JSON only:
-{
-  "name": "channel-name",
-  "type": "text",
-  "topic": "Channel topic",
-  "description": "What this channel is for"
-}
-Types: text, voice, forum, announcement. Name must be lowercase with hyphens.`
-      }],
-      response_format: { type: "json_object" },
-    });
-
-    const channelData = JSON.parse(response.choices[0]?.message?.content ?? "{}");
+    const channelData = await generateSingleChannel(description);
 
     let parentId: string | undefined;
     if (categoryName) {
@@ -214,7 +178,8 @@ Types: text, voice, forum, announcement. Name must be lowercase with hyphens.`
       reason: `Created by AI bot: ${description}`,
     });
 
-    const typeLabel = { text: "# Text", voice: "🔊 Voice", forum: "💬 Forum", announcement: "📢 Announcement" }[channelData.type as string] ?? "# Text";
+    const typeLabel =
+      { text: "# Text", voice: "🔊 Voice", forum: "💬 Forum", announcement: "📢 Announcement" }[channelData.type] ?? "# Text";
 
     const embed = new EmbedBuilder()
       .setTitle("✅ Channel Created")
@@ -246,7 +211,7 @@ export async function handleHelp(interaction: ChatInputCommandInteraction): Prom
       },
       {
         name: "🔍 `/preview-server <theme>`",
-        value: "Preview what the AI would generate for a theme, without creating anything. Great for planning!\n_Example: `/preview-server anime fan club`_",
+        value: "Preview what the AI would generate for a theme, without creating anything.\n_Example: `/preview-server anime fan club`_",
         inline: false,
       },
       {
@@ -260,7 +225,7 @@ export async function handleHelp(interaction: ChatInputCommandInteraction): Prom
         inline: false,
       },
     )
-    .setFooter({ text: "Powered by OpenAI GPT-4o" })
+    .setFooter({ text: "Powered by Google Gemini (free)" })
     .setTimestamp();
 
   await interaction.reply({ embeds: [embed], ephemeral: true });
