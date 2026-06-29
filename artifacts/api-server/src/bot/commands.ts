@@ -134,6 +134,19 @@ const commands = [
     .toJSON(),
 
   new SlashCommandBuilder()
+    .setName("ai-manage")
+    .setDescription("Tell the AI what to change on your server in plain English")
+    .addStringOption((opt) =>
+      opt
+        .setName("request")
+        .setDescription("What do you want to do? e.g. 'make VIP able to write in #announcements'")
+        .setRequired(true)
+        .setMaxLength(500)
+    )
+    .setDefaultMemberPermissions("0")
+    .toJSON(),
+
+  new SlashCommandBuilder()
     .setName("bot-help")
     .setDescription("Show all available commands and how to use this bot")
     .toJSON(),

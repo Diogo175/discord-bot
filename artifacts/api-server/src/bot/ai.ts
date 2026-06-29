@@ -223,6 +223,67 @@ Use exactly 4 options. Use number emojis 1️⃣ 2️⃣ 3️⃣ 4️⃣ for the
   return JSON.parse(await ask(prompt)) as PollData;
 }
 
+export interface ServerContext {
+  roles: { id: string; name: string }[];
+  channels: { id: string; name: string; type: string }[];
+}
+
+export interface ManagePlan {
+  understood: string;
+  actions: Record<string, unknown>[];
+  summary: string;
+}
+
+export async function generateManagePlan(request: string, context: ServerContext): Promise<ManagePlan> {
+  const rolesStr = context.roles.map((r) => `  - name: "${r.name}", id: "${r.id}"`).join("\n");
+  const channelsStr = context.channels.map((c) => `  - name: "#${c.name}" (${c.type}), id: "${c.id}"`).join("\n");
+
+  const prompt = `You are a Discord server management AI. The user wants to change something on their server.
+
+SERVER ROLES:
+${rolesStr}
+
+SERVER CHANNELS:
+${channelsStr}
+
+USER REQUEST: "${request}"
+
+Respond with a JSON object describing what actions to take. Use EXACT IDs from the lists above.
+
+Available action types:
+- allow_role_to_send: { type, roleId, channelId } — let role send messages in channel
+- deny_role_to_send: { type, roleId, channelId } — stop role from sending in channel
+- allow_role_to_view: { type, roleId, channelId } — let role see channel
+- deny_role_to_view: { type, roleId, channelId } — hide channel from role
+- restrict_channel_to_role: { type, channelId, roleIds: [string] } — only these roles can see/use channel
+- make_channel_public: { type, channelId } — everyone can see & chat
+- make_channel_read_only: { type, channelId } — everyone can see, nobody can send
+- lock_channel: { type, channelId } — nobody can send messages
+- unlock_channel: { type, channelId } — re-enable chatting
+- set_slowmode: { type, channelId, seconds: number } — 0 to disable
+- grant_role_permission: { type, roleId, permission: string } — add a Discord permission to a role
+- revoke_role_permission: { type, roleId, permission: string } — remove a Discord permission from a role
+- make_role_admin: { type, roleId } — give role Administrator
+- set_channel_topic: { type, channelId, topic: string } — update channel topic/description
+
+Permission names for grant/revoke: SendMessages, ReadMessageHistory, ViewChannel, ManageMessages, ManageChannels, KickMembers, BanMembers, Administrator, MuteMembers, MoveMembers, AddReactions, AttachFiles, EmbedLinks, UseApplicationCommands
+
+Return JSON:
+{
+  "understood": "What you understood from the request in plain English",
+  "actions": [ ...list of action objects... ],
+  "summary": "Brief description of what will be done"
+}
+
+Important rules:
+- Only use IDs from the lists above. Never invent IDs.
+- If the user mentions a role or channel by name, match it to the closest one in the list.
+- If something is unclear or not possible, return an empty actions array and explain in "understood".
+- You may return multiple actions for one request (e.g. restrict a channel = deny everyone + allow specific role).`;
+
+  return JSON.parse(await ask(prompt)) as ManagePlan;
+}
+
 export type ChatMessage = { role: "user" | "assistant" | "system"; content: string };
 
 export async function chatWithAI(history: ChatMessage[], newMessage: string): Promise<string> {

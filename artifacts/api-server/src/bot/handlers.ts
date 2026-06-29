@@ -27,10 +27,13 @@ import {
   auditServer,
   generatePoll,
   chatWithAI,
+  generateManagePlan,
+  type ServerContext,
 } from "./ai.js";
 import { applyServerTemplate } from "./setup.js";
 import { getHistory, pushMessages, newSessionId } from "./chat-sessions.js";
 import { generateCaptcha, setCaptcha, checkCaptcha } from "./verification.js";
+import { executeManagePlan, type ManageAction } from "./manage.js";
 import { logger } from "../lib/logger.js";
 
 // ─── Existing commands ────────────────────────────────────────────────────────
@@ -425,6 +428,71 @@ export async function handleCreatePoll(interaction: ChatInputCommandInteraction)
   }
 }
 
+export async function handleAiManage(interaction: ChatInputCommandInteraction): Promise<void> {
+  const request = interaction.options.getString("request", true);
+  const guild = interaction.guild;
+  if (!guild) { await interaction.reply({ content: "Must be used in a server.", ephemeral: true }); return; }
+
+  await interaction.deferReply();
+  try {
+    await interaction.editReply("🤖 Analysing your request and reading server structure...");
+
+    // Build server context from live guild data
+    await guild.channels.fetch();
+    await guild.roles.fetch();
+
+    const context: ServerContext = {
+      roles: guild.roles.cache
+        .filter((r) => r.name !== "@everyone")
+        .map((r) => ({ id: r.id, name: r.name })),
+      channels: guild.channels.cache
+        .filter((c) => c.type !== ChannelType.GuildCategory)
+        .map((c) => {
+          const typeLabel =
+            c.type === ChannelType.GuildVoice ? "voice"
+            : c.type === ChannelType.GuildAnnouncement ? "announcement"
+            : c.type === ChannelType.GuildForum ? "forum"
+            : "text";
+          return { id: c.id, name: c.name, type: typeLabel };
+        }),
+    };
+
+    await interaction.editReply(`🤖 Planning changes for: _"${request}"_...`);
+
+    const plan = await generateManagePlan(request, context);
+
+    if (!plan.actions || plan.actions.length === 0) {
+      const embed = new EmbedBuilder()
+        .setTitle("🤔 Couldn't figure out what to do")
+        .setDescription(plan.understood)
+        .setColor(0xfee75c)
+        .setFooter({ text: "Try rephrasing your request. Example: 'make the VIP role able to write in #general'" });
+      await interaction.editReply({ content: "", embeds: [embed] });
+      return;
+    }
+
+    await interaction.editReply(`⚙️ Applying **${plan.actions.length}** change${plan.actions.length > 1 ? "s" : ""}...`);
+
+    const results = await executeManagePlan(guild, { ...plan, actions: plan.actions as ManageAction[] });
+
+    const embed = new EmbedBuilder()
+      .setTitle("✅ Server Updated")
+      .setColor(0x57f287)
+      .addFields(
+        { name: "📋 Request understood as", value: plan.understood, inline: false },
+        { name: "🔧 Changes made", value: results.join("\n") || "No changes", inline: false },
+      )
+      .setFooter({ text: "Powered by Groq AI · Llama 3.3 70B" })
+      .setTimestamp();
+
+    await interaction.editReply({ content: "", embeds: [embed] });
+    logger.info({ guild: guild.name, request, actions: plan.actions.length }, "ai-manage executed");
+  } catch (err) {
+    logger.error({ err }, "ai-manage failed");
+    await interaction.editReply("❌ Failed to apply changes. Make sure the bot has Administrator permission and try again.");
+  }
+}
+
 export async function handleSetupVerification(interaction: ChatInputCommandInteraction): Promise<void> {
   const guild = interaction.guild;
   if (!guild) { await interaction.reply({ content: "Must be used in a server.", ephemeral: true }); return; }
@@ -638,6 +706,7 @@ export async function handleHelp(interaction: ChatInputCommandInteraction): Prom
       { name: "🧩 Add Stuff", value: "`/add-role <description>` — AI creates a role (Admin)\n`/add-channel <description>` — AI creates a channel (Admin)", inline: false },
       { name: "🤖 AI Tools", value: "`/ai-chat <message>` — Chat with the AI assistant\n`/audit-server` — AI reviews your server and gives tips\n`/generate-rules <theme>` — AI writes your server rules (Admin)\n`/announce <topic>` — AI writes an announcement (Admin)\n`/create-poll <topic>` — AI creates a poll with emoji votes", inline: false },
       { name: "🔐 Verification", value: "`/setup-verification [type] [member_role]` — Set up button or captcha verification (Admin)\nNew members get **Unverified** role → can only see #verify → click to get **Member** role", inline: false },
+      { name: "🛠️ AI Server Manager", value: "`/ai-manage <request>` — Control your server with plain English (Admin)\nExamples:\n• _make VIP able to write in #announcements_\n• _restrict #staff to Moderator role only_\n• _lock #general for everyone_\n• _set 10s slowmode in #chat_", inline: false },
     )
     .setFooter({ text: "Powered by Groq · Llama 3.3 70B" })
     .setTimestamp();

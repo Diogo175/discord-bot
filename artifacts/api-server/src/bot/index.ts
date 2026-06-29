@@ -12,6 +12,7 @@ import {
   handleAnnounce,
   handleAuditServer,
   handleCreatePoll,
+  handleAiManage,
   handleSetupVerification,
   handleVerifyButton,
   handleCaptchaAnswer,
@@ -70,6 +71,7 @@ export async function startBot(): Promise<void> {
           case "announce":           await handleAnnounce(interaction); break;
           case "audit-server":       await handleAuditServer(interaction); break;
           case "create-poll":        await handleCreatePoll(interaction); break;
+          case "ai-manage":           await handleAiManage(interaction); break;
           case "setup-verification": await handleSetupVerification(interaction); break;
           case "bot-help":           await handleHelp(interaction); break;
           default: await interaction.reply({ content: "Unknown command.", ephemeral: true });
