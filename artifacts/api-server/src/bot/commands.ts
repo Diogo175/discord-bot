@@ -8,14 +8,12 @@ const commands = [
     .addStringOption((opt) =>
       opt
         .setName("theme")
-        .setDescription(
-          "Describe your server (e.g. 'gaming community', 'study group', 'crypto trading', 'anime fans')"
-        )
+        .setDescription("Describe your server (e.g. 'gaming community', 'study group', 'anime fans')")
         .setRequired(true)
         .setMinLength(3)
         .setMaxLength(200)
     )
-    .setDefaultMemberPermissions("0") // Administrator only
+    .setDefaultMemberPermissions("0")
     .toJSON(),
 
   new SlashCommandBuilder()
@@ -59,6 +57,58 @@ const commands = [
         .setRequired(false)
     )
     .setDefaultMemberPermissions("0")
+    .toJSON(),
+
+  new SlashCommandBuilder()
+    .setName("ai-chat")
+    .setDescription("Chat with the AI assistant — ask for server advice, ideas, and more")
+    .addStringOption((opt) =>
+      opt
+        .setName("message")
+        .setDescription("What do you want to ask the AI?")
+        .setRequired(true)
+        .setMaxLength(500)
+    )
+    .toJSON(),
+
+  new SlashCommandBuilder()
+    .setName("generate-rules")
+    .setDescription("AI generates a full set of server rules and posts them here")
+    .addStringOption((opt) =>
+      opt
+        .setName("theme")
+        .setDescription("What is your server about? (e.g. 'gaming', 'art community', 'study group')")
+        .setRequired(true)
+    )
+    .setDefaultMemberPermissions("0")
+    .toJSON(),
+
+  new SlashCommandBuilder()
+    .setName("announce")
+    .setDescription("AI writes and posts a professional announcement")
+    .addStringOption((opt) =>
+      opt
+        .setName("topic")
+        .setDescription("What is the announcement about? (e.g. 'new event this Friday', 'rule update')")
+        .setRequired(true)
+    )
+    .setDefaultMemberPermissions("0")
+    .toJSON(),
+
+  new SlashCommandBuilder()
+    .setName("audit-server")
+    .setDescription("AI audits your server structure and gives improvement suggestions")
+    .toJSON(),
+
+  new SlashCommandBuilder()
+    .setName("create-poll")
+    .setDescription("AI creates a poll with emoji options")
+    .addStringOption((opt) =>
+      opt
+        .setName("topic")
+        .setDescription("What should the poll be about? (e.g. 'favorite game genre')")
+        .setRequired(true)
+    )
     .toJSON(),
 
   new SlashCommandBuilder()

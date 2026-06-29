@@ -5,24 +5,25 @@ import {
   handlePreviewServer,
   handleAddRole,
   handleAddChannel,
+  handleAiChat,
+  handleChatButton,
+  handleChatModal,
+  handleGenerateRules,
+  handleAnnounce,
+  handleAuditServer,
+  handleCreatePoll,
   handleHelp,
 } from "./handlers.js";
 import { logger } from "../lib/logger.js";
 
 export async function startBot(): Promise<void> {
   const token = process.env["DISCORD_TOKEN"];
-  if (!token) {
-    throw new Error("DISCORD_TOKEN environment variable is required");
-  }
+  if (!token) throw new Error("DISCORD_TOKEN environment variable is required");
 
-  // Register slash commands first
   await registerCommands();
 
   const client = new Client({
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-    ],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages],
   });
 
   client.once(Events.ClientReady, (c) => {
@@ -30,39 +31,51 @@ export async function startBot(): Promise<void> {
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {
-    if (!interaction.isChatInputCommand()) return;
-
-    const { commandName } = interaction;
-    logger.info({ commandName, user: interaction.user.tag }, "Command received");
-
     try {
-      switch (commandName) {
-        case "setup-server":
-          await handleSetupServer(interaction);
-          break;
-        case "preview-server":
-          await handlePreviewServer(interaction);
-          break;
-        case "add-role":
-          await handleAddRole(interaction);
-          break;
-        case "add-channel":
-          await handleAddChannel(interaction);
-          break;
-        case "bot-help":
-          await handleHelp(interaction);
-          break;
-        default:
-          await interaction.reply({ content: "Unknown command.", ephemeral: true });
+      // Slash commands
+      if (interaction.isChatInputCommand()) {
+        const { commandName } = interaction;
+        logger.info({ commandName, user: interaction.user.tag }, "Command received");
+
+        switch (commandName) {
+          case "setup-server":   await handleSetupServer(interaction); break;
+          case "preview-server": await handlePreviewServer(interaction); break;
+          case "add-role":       await handleAddRole(interaction); break;
+          case "add-channel":    await handleAddChannel(interaction); break;
+          case "ai-chat":        await handleAiChat(interaction); break;
+          case "generate-rules": await handleGenerateRules(interaction); break;
+          case "announce":       await handleAnnounce(interaction); break;
+          case "audit-server":   await handleAuditServer(interaction); break;
+          case "create-poll":    await handleCreatePoll(interaction); break;
+          case "bot-help":       await handleHelp(interaction); break;
+          default: await interaction.reply({ content: "Unknown command.", ephemeral: true });
+        }
+        return;
+      }
+
+      // Button clicks (chat continue)
+      if (interaction.isButton() && interaction.customId.startsWith("chat:")) {
+        await handleChatButton(interaction);
+        return;
+      }
+
+      // Modal submissions (chat continue)
+      if (interaction.isModalSubmit() && interaction.customId.startsWith("chat_modal:")) {
+        await handleChatModal(interaction);
+        return;
       }
     } catch (err) {
-      logger.error({ err, commandName }, "Unhandled error in command handler");
+      logger.error({ err }, "Unhandled error in interaction handler");
       const msg = "❌ An unexpected error occurred. Please try again.";
-      if (interaction.deferred || interaction.replied) {
-        await interaction.editReply(msg).catch(() => {});
-      } else {
-        await interaction.reply({ content: msg, ephemeral: true }).catch(() => {});
-      }
+      try {
+        if ("deferred" in interaction && "replied" in interaction) {
+          if (interaction.deferred || interaction.replied) {
+            await (interaction as any).editReply(msg);
+          } else {
+            await (interaction as any).reply({ content: msg, ephemeral: true });
+          }
+        }
+      } catch (_) {}
     }
   });
 

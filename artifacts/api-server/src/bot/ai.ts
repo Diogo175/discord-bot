@@ -13,6 +13,15 @@ async function ask(prompt: string): Promise<string> {
   return res.choices[0]?.message?.content ?? "{}";
 }
 
+async function askText(messages: { role: "user" | "assistant" | "system"; content: string }[]): Promise<string> {
+  const res = await groq.chat.completions.create({
+    model: MODEL,
+    messages,
+    max_tokens: 1024,
+  });
+  return res.choices[0]?.message?.content ?? "";
+}
+
 export interface ServerTemplate {
   serverName: string;
   description: string;
@@ -128,4 +137,103 @@ export async function generateSingleChannel(description: string): Promise<{
 Types: text, voice, forum, announcement. Name must be lowercase with hyphens only.`;
 
   return JSON.parse(await ask(prompt));
+}
+
+export async function generateRules(theme: string): Promise<{ title: string; rules: { number: number; title: string; body: string }[] }> {
+  const prompt = `Generate a set of Discord server rules for a server about: "${theme}".
+Return JSON only:
+{
+  "title": "Server Rules Title",
+  "rules": [
+    { "number": 1, "title": "Rule Title", "body": "Detailed rule description" }
+  ]
+}
+Create exactly 8-10 rules. Make them specific, clear, and appropriate for the theme. No markdown in the JSON strings.`;
+
+  return JSON.parse(await ask(prompt));
+}
+
+export async function generateAnnouncement(topic: string, serverName: string): Promise<{ title: string; body: string; footer: string }> {
+  const prompt = `Write a professional Discord server announcement for the server "${serverName}" about: "${topic}".
+Return JSON only:
+{
+  "title": "Announcement title (short, catchy)",
+  "body": "Full announcement text (2-4 paragraphs, engaging and clear)",
+  "footer": "Short closing note or call to action"
+}
+Write in a friendly, community-oriented tone. No markdown formatting in the JSON strings.`;
+
+  return JSON.parse(await ask(prompt));
+}
+
+export interface AuditResult {
+  score: number;
+  summary: string;
+  strengths: string[];
+  suggestions: { priority: "high" | "medium" | "low"; suggestion: string }[];
+}
+
+export async function auditServer(
+  serverName: string,
+  roles: string[],
+  channels: { name: string; type: string; category: string }[]
+): Promise<AuditResult> {
+  const prompt = `You are a Discord server expert. Audit this Discord server and give actionable feedback.
+
+Server name: ${serverName}
+Roles: ${roles.join(", ")}
+Channels:
+${channels.map((c) => `  [${c.category}] #${c.name} (${c.type})`).join("\n")}
+
+Return JSON only:
+{
+  "score": 75,
+  "summary": "Overall summary of the server structure in 1-2 sentences",
+  "strengths": ["Strength 1", "Strength 2", "Strength 3"],
+  "suggestions": [
+    { "priority": "high", "suggestion": "Specific actionable improvement" },
+    { "priority": "medium", "suggestion": "Another improvement" },
+    { "priority": "low", "suggestion": "Nice-to-have improvement" }
+  ]
+}
+Score is out of 100. Give 3-5 suggestions total across all priority levels.`;
+
+  return JSON.parse(await ask(prompt)) as AuditResult;
+}
+
+export interface PollData {
+  question: string;
+  options: { emoji: string; text: string }[];
+}
+
+export async function generatePoll(topic: string): Promise<PollData> {
+  const prompt = `Create a Discord poll about: "${topic}".
+Return JSON only:
+{
+  "question": "The poll question?",
+  "options": [
+    { "emoji": "1️⃣", "text": "First option" },
+    { "emoji": "2️⃣", "text": "Second option" },
+    { "emoji": "3️⃣", "text": "Third option" },
+    { "emoji": "4️⃣", "text": "Fourth option" }
+  ]
+}
+Use exactly 4 options. Use number emojis 1️⃣ 2️⃣ 3️⃣ 4️⃣ for the emoji field. Make it fun and engaging.`;
+
+  return JSON.parse(await ask(prompt)) as PollData;
+}
+
+export type ChatMessage = { role: "user" | "assistant" | "system"; content: string };
+
+export async function chatWithAI(history: ChatMessage[], newMessage: string): Promise<string> {
+  const messages: ChatMessage[] = [
+    {
+      role: "system",
+      content:
+        "You are a helpful and friendly Discord bot assistant. You help server owners manage and improve their Discord servers. Keep responses concise (2-4 sentences max) and conversational. You can help with server ideas, moderation tips, community building advice, channel structure, and general Discord questions.",
+    },
+    ...history,
+    { role: "user", content: newMessage },
+  ];
+  return askText(messages);
 }

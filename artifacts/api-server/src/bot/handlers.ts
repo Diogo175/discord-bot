@@ -1,46 +1,54 @@
 import {
   ChatInputCommandInteraction,
+  ButtonInteraction,
+  ModalSubmitInteraction,
   EmbedBuilder,
   PermissionFlagsBits,
   ChannelType,
   ColorResolvable,
   GuildChannelTypes,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  TextChannel,
 } from "discord.js";
-import { generateServerTemplate, generateSingleRole, generateSingleChannel } from "./ai.js";
+import {
+  generateServerTemplate,
+  generateSingleRole,
+  generateSingleChannel,
+  generateRules,
+  generateAnnouncement,
+  auditServer,
+  generatePoll,
+  chatWithAI,
+} from "./ai.js";
 import { applyServerTemplate } from "./setup.js";
+import { getHistory, pushMessages, newSessionId } from "./chat-sessions.js";
 import { logger } from "../lib/logger.js";
+
+// ─── Existing commands ────────────────────────────────────────────────────────
 
 export async function handleSetupServer(interaction: ChatInputCommandInteraction): Promise<void> {
   const theme = interaction.options.getString("theme", true);
   const guild = interaction.guild;
+  if (!guild) { await interaction.reply({ content: "This command must be used in a server.", ephemeral: true }); return; }
 
-  if (!guild) {
-    await interaction.reply({ content: "This command must be used in a server.", ephemeral: true });
-    return;
-  }
-
-  await interaction.deferReply({ ephemeral: false });
-
+  await interaction.deferReply();
   try {
     await interaction.editReply("🤖 **Generating your server structure with AI...** This may take 15–30 seconds.");
-
     const template = await generateServerTemplate(theme);
-
     await interaction.editReply(`✅ **Structure generated!** Now building **${template.serverName}**...\n\n_Creating roles and channels — please wait..._`);
-
-    await applyServerTemplate(guild, template, async (msg) => {
-      try {
-        await interaction.editReply(msg);
-      } catch (_) {}
-    });
-
+    await applyServerTemplate(guild, template, async (msg) => { try { await interaction.editReply(msg); } catch (_) {} });
     await interaction.editReply(
       `🎉 **Server setup complete!**\n\n` +
       `Your server **${template.serverName}** has been fully set up with:\n` +
       `• **${template.roles.length}** roles\n` +
       `• **${template.categories.length}** categories\n` +
-      `• **${template.categories.reduce((sum, c) => sum + c.channels.length, 0)}** channels\n\n` +
-      `Check the channels list — a summary has been posted in the first text channel!`
+      `• **${template.categories.reduce((s, c) => s + c.channels.length, 0)}** channels\n\n` +
+      `A summary has been posted in the first text channel!`
     );
   } catch (err) {
     logger.error({ err }, "setup-server failed");
@@ -50,23 +58,16 @@ export async function handleSetupServer(interaction: ChatInputCommandInteraction
 
 export async function handlePreviewServer(interaction: ChatInputCommandInteraction): Promise<void> {
   const theme = interaction.options.getString("theme", true);
-
   await interaction.deferReply({ ephemeral: true });
-
   try {
     await interaction.editReply("🤖 Generating preview...");
-
     const template = await generateServerTemplate(theme);
-
     const rolesText = template.roles.map((r) => `• **${r.name}** — ${r.description}`).join("\n");
     const categoriesText = template.categories
       .map((c) => {
-        const channels = c.channels
-          .map((ch) => `  ↳ ${ch.type === "voice" ? "🔊" : ch.type === "forum" ? "💬" : "#"} ${ch.name}`)
-          .join("\n");
+        const channels = c.channels.map((ch) => `  ↳ ${ch.type === "voice" ? "🔊" : ch.type === "forum" ? "💬" : "#"} ${ch.name}`).join("\n");
         return `**${c.name}**\n${channels}`;
-      })
-      .join("\n\n");
+      }).join("\n\n");
 
     const embed = new EmbedBuilder()
       .setTitle(`🔍 Preview: ${template.serverName}`)
@@ -89,17 +90,11 @@ export async function handlePreviewServer(interaction: ChatInputCommandInteracti
 export async function handleAddRole(interaction: ChatInputCommandInteraction): Promise<void> {
   const description = interaction.options.getString("description", true);
   const guild = interaction.guild;
+  if (!guild) { await interaction.reply({ content: "Must be used in a server.", ephemeral: true }); return; }
 
-  if (!guild) {
-    await interaction.reply({ content: "Must be used in a server.", ephemeral: true });
-    return;
-  }
-
-  await interaction.deferReply({ ephemeral: false });
-
+  await interaction.deferReply();
   try {
     await interaction.editReply("🤖 Generating role...");
-
     const roleData = await generateSingleRole(description);
 
     let bits = BigInt(0);
@@ -125,8 +120,7 @@ export async function handleAddRole(interaction: ChatInputCommandInteraction): P
         { name: "Mentionable", value: role.mentionable ? "Yes" : "No", inline: true },
         { name: "Hoisted", value: role.hoist ? "Yes" : "No", inline: true },
         { name: "Description", value: roleData.description ?? "N/A", inline: false },
-      )
-      .setTimestamp();
+      ).setTimestamp();
 
     await interaction.editReply({ content: "", embeds: [embed] });
   } catch (err) {
@@ -139,24 +133,17 @@ export async function handleAddChannel(interaction: ChatInputCommandInteraction)
   const description = interaction.options.getString("description", true);
   const categoryName = interaction.options.getString("category") ?? null;
   const guild = interaction.guild;
+  if (!guild) { await interaction.reply({ content: "Must be used in a server.", ephemeral: true }); return; }
 
-  if (!guild) {
-    await interaction.reply({ content: "Must be used in a server.", ephemeral: true });
-    return;
-  }
-
-  await interaction.deferReply({ ephemeral: false });
-
+  await interaction.deferReply();
   try {
     await interaction.editReply("🤖 Generating channel...");
-
     const channelData = await generateSingleChannel(description);
 
     let parentId: string | undefined;
     if (categoryName) {
       const found = guild.channels.cache.find(
-        (c) => c.type === ChannelType.GuildCategory &&
-               c.name.toLowerCase() === categoryName.toLowerCase()
+        (c) => c.type === ChannelType.GuildCategory && c.name.toLowerCase() === categoryName.toLowerCase()
       );
       if (found) parentId = found.id;
     }
@@ -167,7 +154,6 @@ export async function handleAddChannel(interaction: ChatInputCommandInteraction)
       forum: ChannelType.GuildForum,
       announcement: ChannelType.GuildAnnouncement,
     };
-
     const channelType: GuildChannelTypes = typeMap[channelData.type] ?? ChannelType.GuildText;
 
     const created = await guild.channels.create({
@@ -178,9 +164,7 @@ export async function handleAddChannel(interaction: ChatInputCommandInteraction)
       reason: `Created by AI bot: ${description}`,
     });
 
-    const typeLabel =
-      { text: "# Text", voice: "🔊 Voice", forum: "💬 Forum", announcement: "📢 Announcement" }[channelData.type] ?? "# Text";
-
+    const typeLabel = { text: "# Text", voice: "🔊 Voice", forum: "💬 Forum", announcement: "📢 Announcement" }[channelData.type] ?? "# Text";
     const embed = new EmbedBuilder()
       .setTitle("✅ Channel Created")
       .setColor(0x57f287)
@@ -188,8 +172,7 @@ export async function handleAddChannel(interaction: ChatInputCommandInteraction)
         { name: "Channel", value: `${typeLabel} ${created.name}`, inline: true },
         { name: "Category", value: parentId ? (categoryName ?? "Found") : "None", inline: true },
         { name: "Topic", value: channelData.topic ?? "N/A", inline: false },
-      )
-      .setTimestamp();
+      ).setTimestamp();
 
     await interaction.editReply({ content: "", embeds: [embed] });
   } catch (err) {
@@ -198,34 +181,257 @@ export async function handleAddChannel(interaction: ChatInputCommandInteraction)
   }
 }
 
+// ─── New commands ─────────────────────────────────────────────────────────────
+
+export async function handleAiChat(interaction: ChatInputCommandInteraction): Promise<void> {
+  const userMessage = interaction.options.getString("message", true);
+  const sessionId = newSessionId();
+
+  await interaction.deferReply();
+  try {
+    const history = getHistory(sessionId);
+    const reply = await chatWithAI(history, userMessage);
+    pushMessages(sessionId, userMessage, reply);
+
+    const continueButton = new ButtonBuilder()
+      .setCustomId(`chat:${sessionId}`)
+      .setLabel("💬 Continue chatting")
+      .setStyle(ButtonStyle.Primary);
+
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(continueButton);
+
+    const embed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setDescription(reply)
+      .setFooter({ text: `You: ${userMessage.slice(0, 80)}${userMessage.length > 80 ? "…" : ""}` });
+
+    await interaction.editReply({ embeds: [embed], components: [row] });
+  } catch (err) {
+    logger.error({ err }, "ai-chat failed");
+    await interaction.editReply("❌ Failed to get AI response. Please try again.");
+  }
+}
+
+export async function handleChatButton(interaction: ButtonInteraction): Promise<void> {
+  const sessionId = interaction.customId.replace("chat:", "");
+
+  const modal = new ModalBuilder()
+    .setCustomId(`chat_modal:${sessionId}`)
+    .setTitle("Continue chatting with AI");
+
+  const input = new TextInputBuilder()
+    .setCustomId("chat_input")
+    .setLabel("Your message")
+    .setStyle(TextInputStyle.Paragraph)
+    .setMaxLength(500)
+    .setRequired(true);
+
+  modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
+  await interaction.showModal(modal);
+}
+
+export async function handleChatModal(interaction: ModalSubmitInteraction): Promise<void> {
+  const sessionId = interaction.customId.replace("chat_modal:", "");
+  const userMessage = interaction.fields.getTextInputValue("chat_input");
+
+  await interaction.deferReply();
+  try {
+    const history = getHistory(sessionId);
+    const reply = await chatWithAI(history, userMessage);
+    pushMessages(sessionId, userMessage, reply);
+
+    const continueButton = new ButtonBuilder()
+      .setCustomId(`chat:${sessionId}`)
+      .setLabel("💬 Continue chatting")
+      .setStyle(ButtonStyle.Primary);
+
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(continueButton);
+
+    const embed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setDescription(reply)
+      .setFooter({ text: `You: ${userMessage.slice(0, 80)}${userMessage.length > 80 ? "…" : ""}` });
+
+    await interaction.editReply({ embeds: [embed], components: [row] });
+  } catch (err) {
+    logger.error({ err }, "chat-modal failed");
+    await interaction.editReply("❌ Failed to get AI response. Please try again.");
+  }
+}
+
+export async function handleGenerateRules(interaction: ChatInputCommandInteraction): Promise<void> {
+  const theme = interaction.options.getString("theme", true);
+  const guild = interaction.guild;
+  if (!guild) { await interaction.reply({ content: "Must be used in a server.", ephemeral: true }); return; }
+
+  await interaction.deferReply();
+  try {
+    await interaction.editReply("🤖 Generating server rules...");
+    const { title, rules } = await generateRules(theme);
+
+    const rulesText = rules
+      .map((r) => `**${r.number}. ${r.title}**\n${r.body}`)
+      .join("\n\n");
+
+    const embed = new EmbedBuilder()
+      .setTitle(`📜 ${title}`)
+      .setDescription(rulesText.slice(0, 4000))
+      .setColor(0xfee75c)
+      .setFooter({ text: "Breaking rules may result in a warning, mute, or ban." })
+      .setTimestamp();
+
+    // Try to post in a #rules channel, otherwise reply here
+    const rulesChannel = guild.channels.cache.find(
+      (c) => c.type === ChannelType.GuildText && c.name.toLowerCase().includes("rule")
+    ) as TextChannel | undefined;
+
+    if (rulesChannel) {
+      await rulesChannel.send({ embeds: [embed] });
+      await interaction.editReply(`✅ Rules posted in ${rulesChannel}!`);
+    } else {
+      await interaction.editReply({ content: "✅ Here are your generated server rules:", embeds: [embed] });
+    }
+  } catch (err) {
+    logger.error({ err }, "generate-rules failed");
+    await interaction.editReply("❌ Failed to generate rules. Please try again.");
+  }
+}
+
+export async function handleAnnounce(interaction: ChatInputCommandInteraction): Promise<void> {
+  const topic = interaction.options.getString("topic", true);
+  const guild = interaction.guild;
+  if (!guild) { await interaction.reply({ content: "Must be used in a server.", ephemeral: true }); return; }
+
+  await interaction.deferReply({ ephemeral: true });
+  try {
+    await interaction.editReply("🤖 Writing your announcement...");
+    const { title, body, footer } = await generateAnnouncement(topic, guild.name);
+
+    const embed = new EmbedBuilder()
+      .setTitle(`📢 ${title}`)
+      .setDescription(body)
+      .setColor(0xeb459e)
+      .setFooter({ text: footer })
+      .setTimestamp();
+
+    // Try announcement channel, then any text channel
+    const announcementChannel = guild.channels.cache.find(
+      (c) => c.type === ChannelType.GuildAnnouncement || (c.type === ChannelType.GuildText && c.name.toLowerCase().includes("announce"))
+    ) as TextChannel | undefined;
+
+    const target = announcementChannel ?? (guild.channels.cache.find((c) => c.type === ChannelType.GuildText) as TextChannel | undefined);
+
+    if (target) {
+      await target.send({ embeds: [embed] });
+      await interaction.editReply(`✅ Announcement posted in ${target}!`);
+    } else {
+      await interaction.editReply({ content: "✅ Here is your announcement:", embeds: [embed] });
+    }
+  } catch (err) {
+    logger.error({ err }, "announce failed");
+    await interaction.editReply("❌ Failed to write announcement. Please try again.");
+  }
+}
+
+export async function handleAuditServer(interaction: ChatInputCommandInteraction): Promise<void> {
+  const guild = interaction.guild;
+  if (!guild) { await interaction.reply({ content: "Must be used in a server.", ephemeral: true }); return; }
+
+  await interaction.deferReply();
+  try {
+    await interaction.editReply("🔍 Analysing your server structure...");
+
+    await guild.channels.fetch();
+    await guild.roles.fetch();
+
+    const roles = guild.roles.cache
+      .filter((r) => r.name !== "@everyone")
+      .map((r) => r.name);
+
+    const channels = guild.channels.cache
+      .filter((c) => c.type !== ChannelType.GuildCategory)
+      .map((c) => {
+        const parent = "parent" in c && c.parent ? c.parent.name : "No category";
+        const typeLabel =
+          c.type === ChannelType.GuildVoice ? "voice"
+          : c.type === ChannelType.GuildAnnouncement ? "announcement"
+          : c.type === ChannelType.GuildForum ? "forum"
+          : "text";
+        return { name: c.name, type: typeLabel, category: parent };
+      });
+
+    const result = await auditServer(guild.name, roles, channels);
+
+    const scoreColor = result.score >= 75 ? 0x57f287 : result.score >= 50 ? 0xfee75c : 0xed4245;
+    const scoreBar = "█".repeat(Math.round(result.score / 10)) + "░".repeat(10 - Math.round(result.score / 10));
+
+    const priorityEmoji = { high: "🔴", medium: "🟡", low: "🟢" };
+    const suggestions = result.suggestions
+      .map((s) => `${priorityEmoji[s.priority]} ${s.suggestion}`)
+      .join("\n");
+
+    const embed = new EmbedBuilder()
+      .setTitle(`🔎 Server Audit: ${guild.name}`)
+      .setColor(scoreColor)
+      .addFields(
+        { name: "Score", value: `\`${scoreBar}\` **${result.score}/100**`, inline: false },
+        { name: "Summary", value: result.summary, inline: false },
+        { name: "✅ Strengths", value: result.strengths.map((s) => `• ${s}`).join("\n"), inline: false },
+        { name: "💡 Suggestions", value: suggestions || "No suggestions!", inline: false },
+      )
+      .setFooter({ text: `${roles.length} roles · ${channels.length} channels analysed` })
+      .setTimestamp();
+
+    await interaction.editReply({ content: "", embeds: [embed] });
+  } catch (err) {
+    logger.error({ err }, "audit-server failed");
+    await interaction.editReply("❌ Failed to audit server. Please try again.");
+  }
+}
+
+export async function handleCreatePoll(interaction: ChatInputCommandInteraction): Promise<void> {
+  const topic = interaction.options.getString("topic", true);
+  const guild = interaction.guild;
+  if (!guild) { await interaction.reply({ content: "Must be used in a server.", ephemeral: true }); return; }
+
+  await interaction.deferReply();
+  try {
+    await interaction.editReply("🤖 Creating your poll...");
+    const poll = await generatePoll(topic);
+
+    const optionsText = poll.options.map((o) => `${o.emoji} ${o.text}`).join("\n");
+
+    const embed = new EmbedBuilder()
+      .setTitle(`📊 ${poll.question}`)
+      .setDescription(optionsText)
+      .setColor(0x57f287)
+      .setFooter({ text: "React below to vote!" })
+      .setTimestamp();
+
+    await interaction.editReply({ content: "", embeds: [embed] });
+
+    // Fetch the reply message and add reactions
+    const sent = await interaction.fetchReply();
+    for (const option of poll.options) {
+      await sent.react(option.emoji).catch(() => {});
+    }
+  } catch (err) {
+    logger.error({ err }, "create-poll failed");
+    await interaction.editReply("❌ Failed to create poll. Please try again.");
+  }
+}
+
 export async function handleHelp(interaction: ChatInputCommandInteraction): Promise<void> {
   const embed = new EmbedBuilder()
     .setTitle("🤖 AI Server Bot — Commands")
-    .setDescription("I use AI to generate complete Discord server structures, roles, and channels.")
+    .setDescription("I use AI to generate, manage, and improve your Discord server.")
     .setColor(0x5865f2)
     .addFields(
-      {
-        name: "⚙️ `/setup-server <theme>`",
-        value: "**Admin only.** Generates and creates a full server structure — roles, categories, and channels — based on your theme.\n_Example: `/setup-server gaming community for FPS players`_",
-        inline: false,
-      },
-      {
-        name: "🔍 `/preview-server <theme>`",
-        value: "Preview what the AI would generate for a theme, without creating anything.\n_Example: `/preview-server anime fan club`_",
-        inline: false,
-      },
-      {
-        name: "🎭 `/add-role <description>`",
-        value: "**Admin only.** Generate and add a single new role using AI.\n_Example: `/add-role VIP supporter with special perks`_",
-        inline: false,
-      },
-      {
-        name: "📝 `/add-channel <description> [category]`",
-        value: "**Admin only.** Generate and add a single channel using AI, optionally into an existing category.\n_Example: `/add-channel place to share memes Entertainment`_",
-        inline: false,
-      },
+      { name: "🏗️ Server Setup", value: "`/setup-server <theme>` — AI builds a full server (Admin)\n`/preview-server <theme>` — Preview without creating anything", inline: false },
+      { name: "🧩 Add Stuff", value: "`/add-role <description>` — AI creates a role (Admin)\n`/add-channel <description>` — AI creates a channel (Admin)", inline: false },
+      { name: "🤖 AI Tools", value: "`/ai-chat <message>` — Chat with the AI assistant\n`/audit-server` — AI reviews your server and gives tips\n`/generate-rules <theme>` — AI writes your server rules (Admin)\n`/announce <topic>` — AI writes an announcement (Admin)\n`/create-poll <topic>` — AI creates a poll with emoji votes", inline: false },
     )
-    .setFooter({ text: "Powered by Google Gemini (free)" })
+    .setFooter({ text: "Powered by Groq · Llama 3.3 70B" })
     .setTimestamp();
 
   await interaction.reply({ embeds: [embed], ephemeral: true });
