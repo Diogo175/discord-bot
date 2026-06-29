@@ -112,6 +112,28 @@ const commands = [
     .toJSON(),
 
   new SlashCommandBuilder()
+    .setName("setup-verification")
+    .setDescription("Set up a verification system so new members must verify before accessing the server")
+    .addStringOption((opt) =>
+      opt
+        .setName("type")
+        .setDescription("Verification type (default: button)")
+        .setRequired(false)
+        .addChoices(
+          { name: "Button — one click to verify", value: "button" },
+          { name: "Captcha — solve a math question", value: "captcha" }
+        )
+    )
+    .addRoleOption((opt) =>
+      opt
+        .setName("member_role")
+        .setDescription("Role to give verified members (default: creates a 'Member' role)")
+        .setRequired(false)
+    )
+    .setDefaultMemberPermissions("0")
+    .toJSON(),
+
+  new SlashCommandBuilder()
     .setName("bot-help")
     .setDescription("Show all available commands and how to use this bot")
     .toJSON(),

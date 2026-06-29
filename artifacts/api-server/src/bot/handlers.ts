@@ -14,6 +14,9 @@ import {
   TextInputBuilder,
   TextInputStyle,
   TextChannel,
+  OverwriteType,
+  Guild,
+  Role,
 } from "discord.js";
 import {
   generateServerTemplate,
@@ -27,6 +30,7 @@ import {
 } from "./ai.js";
 import { applyServerTemplate } from "./setup.js";
 import { getHistory, pushMessages, newSessionId } from "./chat-sessions.js";
+import { generateCaptcha, setCaptcha, checkCaptcha } from "./verification.js";
 import { logger } from "../lib/logger.js";
 
 // ─── Existing commands ────────────────────────────────────────────────────────
@@ -421,6 +425,209 @@ export async function handleCreatePoll(interaction: ChatInputCommandInteraction)
   }
 }
 
+export async function handleSetupVerification(interaction: ChatInputCommandInteraction): Promise<void> {
+  const guild = interaction.guild;
+  if (!guild) { await interaction.reply({ content: "Must be used in a server.", ephemeral: true }); return; }
+
+  const verificationType = (interaction.options.getString("type") ?? "button") as "button" | "captcha";
+  const existingMemberRole = interaction.options.getRole("member_role");
+
+  await interaction.deferReply({ ephemeral: true });
+
+  try {
+    await interaction.editReply("⚙️ Setting up verification system...");
+
+    // 1. Get or create the Member role
+    let memberRole: Role;
+    if (existingMemberRole) {
+      memberRole = await guild.roles.fetch(existingMemberRole.id) as Role;
+    } else {
+      const existing = guild.roles.cache.find((r) => r.name.toLowerCase() === "member");
+      memberRole = existing ?? await guild.roles.create({
+        name: "Member",
+        color: 0x57f287,
+        hoist: false,
+        mentionable: false,
+        permissions: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.AddReactions,
+          PermissionFlagsBits.UseApplicationCommands,
+        ],
+        reason: "Verification system setup",
+      });
+    }
+
+    // 2. Create the Unverified role (no permissions at all)
+    const existingUnverified = guild.roles.cache.find((r) => r.name.toLowerCase() === "unverified");
+    const unverifiedRole = existingUnverified ?? await guild.roles.create({
+      name: "Unverified",
+      color: 0x99aab5,
+      hoist: false,
+      mentionable: false,
+      permissions: [],
+      reason: "Verification system setup",
+    });
+
+    // 3. Lock all existing channels from Unverified role (skip threads — they inherit from parent)
+    await interaction.editReply("🔒 Locking channels for unverified members...");
+    for (const channel of guild.channels.cache.values()) {
+      if (channel.name === "verify" || channel.name === "verification") continue;
+      if (!("permissionOverwrites" in channel)) continue;
+      try {
+        await channel.permissionOverwrites.edit(unverifiedRole, { ViewChannel: false });
+      } catch (_) {}
+    }
+
+    // 4. Create or reuse the #verify channel
+    const existingVerify = guild.channels.cache.find(
+      (c) => c.type === ChannelType.GuildText && (c.name === "verify" || c.name === "verification")
+    ) as TextChannel | undefined;
+
+    const verifyChannel = existingVerify ?? await guild.channels.create({
+      name: "verify",
+      type: ChannelType.GuildText,
+      topic: "Click the button below to verify and gain access to the server.",
+      permissionOverwrites: [
+        { id: guild.roles.everyone, type: OverwriteType.Role, deny: [PermissionFlagsBits.ViewChannel] },
+        { id: unverifiedRole.id, type: OverwriteType.Role, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory], deny: [PermissionFlagsBits.SendMessages] },
+        { id: guild.members.me!.id, type: OverwriteType.Member, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageMessages] },
+      ],
+      reason: "Verification system setup",
+    }) as TextChannel;
+
+    // 5. Post the verification embed + button
+    const typeLabel = verificationType === "captcha" ? "🧩 Complete Captcha" : "✅ Click to Verify";
+    const typeDesc = verificationType === "captcha"
+      ? "Click the button below and solve a quick math question to prove you're human."
+      : "Click the button below to instantly verify yourself and gain access to the server.";
+
+    const embed = new EmbedBuilder()
+      .setTitle("🔐 Server Verification")
+      .setDescription(`Welcome! This server requires verification before you can access channels.\n\n${typeDesc}`)
+      .setColor(0x5865f2)
+      .addFields(
+        { name: "Why verify?", value: "Verification keeps the server safe from bots and spam.", inline: false }
+      )
+      .setFooter({ text: `Verification type: ${verificationType}` });
+
+    const verifyButton = new ButtonBuilder()
+      .setCustomId(`verify_start:${verificationType}:${memberRole.id}:${unverifiedRole.id}`)
+      .setLabel(typeLabel)
+      .setStyle(ButtonStyle.Success);
+
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(verifyButton);
+
+    // Clear old messages in the channel and post fresh
+    try {
+      const messages = await verifyChannel.messages.fetch({ limit: 10 });
+      await verifyChannel.bulkDelete(messages);
+    } catch (_) {}
+
+    await verifyChannel.send({ embeds: [embed], components: [row] });
+
+    await interaction.editReply(
+      `✅ **Verification system is live!**\n\n` +
+      `• **Type:** ${verificationType}\n` +
+      `• **Verify channel:** ${verifyChannel}\n` +
+      `• **Unverified role:** ${unverifiedRole}\n` +
+      `• **Member role:** ${memberRole}\n\n` +
+      `**⚠️ Important:** Make sure the bot's role is above **${unverifiedRole.name}** and **${memberRole.name}** in your role list (Server Settings → Roles).\n\n` +
+      `**⚠️ For auto-role on join:** Enable **Server Members Intent** in the [Discord Developer Portal](https://discord.com/developers/applications) → Your App → Bot → Privileged Gateway Intents.`
+    );
+
+    logger.info({ guild: guild.name, type: verificationType }, "Verification system set up");
+  } catch (err) {
+    logger.error({ err }, "setup-verification failed");
+    await interaction.editReply("❌ Failed to set up verification. Make sure the bot has Administrator permission.");
+  }
+}
+
+export async function handleVerifyButton(interaction: ButtonInteraction): Promise<void> {
+  // customId: verify_start:TYPE:MEMBER_ROLE_ID:UNVERIFIED_ROLE_ID
+  const [, verificationType, memberRoleId, unverifiedRoleId] = interaction.customId.split(":");
+  const guild = interaction.guild;
+  const member = interaction.member;
+
+  if (!guild || !member || typeof member.user === "string") {
+    await interaction.reply({ content: "Could not find your membership. Please contact an admin.", ephemeral: true });
+    return;
+  }
+
+  if (verificationType === "button") {
+    // Instant verify
+    try {
+      await (interaction.member as any).roles.add(memberRoleId);
+      await (interaction.member as any).roles.remove(unverifiedRoleId).catch(() => {});
+      await interaction.reply({ content: "✅ You've been verified! Welcome to the server!", ephemeral: true });
+      logger.info({ user: interaction.user.tag }, "User verified (button)");
+    } catch (err) {
+      logger.error({ err }, "Button verify failed");
+      await interaction.reply({ content: "❌ Verification failed. Please contact an admin.", ephemeral: true });
+    }
+    return;
+  }
+
+  // Captcha verify — show math question
+  const { question, correct, options } = generateCaptcha();
+  setCaptcha(interaction.user.id, correct);
+
+  const buttons = options.map((opt) =>
+    new ButtonBuilder()
+      .setCustomId(`captcha_answer:${opt}:${memberRoleId}:${unverifiedRoleId}`)
+      .setLabel(String(opt))
+      .setStyle(ButtonStyle.Primary)
+  );
+
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
+
+  await interaction.reply({
+    content: `🧩 **Solve this to verify:**\n\n**What is ${question}?**\n\nPick the correct answer below. You have 5 minutes.`,
+    components: [row],
+    ephemeral: true,
+  });
+}
+
+export async function handleCaptchaAnswer(interaction: ButtonInteraction): Promise<void> {
+  // customId: captcha_answer:CHOSEN:MEMBER_ROLE_ID:UNVERIFIED_ROLE_ID
+  const [, chosenStr, memberRoleId, unverifiedRoleId] = interaction.customId.split(":");
+  const chosen = parseInt(chosenStr, 10);
+
+  const result = checkCaptcha(interaction.user.id, chosen);
+
+  if (result === "correct") {
+    try {
+      await (interaction.member as any).roles.add(memberRoleId);
+      await (interaction.member as any).roles.remove(unverifiedRoleId).catch(() => {});
+      await interaction.update({ content: "✅ Correct! You've been verified — welcome to the server! 🎉", components: [] });
+      logger.info({ user: interaction.user.tag }, "User verified (captcha)");
+    } catch (err) {
+      logger.error({ err }, "Captcha verify role assign failed");
+      await interaction.update({ content: "❌ Verified but failed to assign role. Contact an admin.", components: [] });
+    }
+  } else if (result === "expired") {
+    await interaction.update({ content: "⏰ Your captcha expired. Click the verify button again to get a new one.", components: [] });
+  } else {
+    // Wrong — show new captcha immediately
+    const { question, correct, options } = generateCaptcha();
+    setCaptcha(interaction.user.id, correct);
+
+    const buttons = options.map((opt) =>
+      new ButtonBuilder()
+        .setCustomId(`captcha_answer:${opt}:${memberRoleId}:${unverifiedRoleId}`)
+        .setLabel(String(opt))
+        .setStyle(ButtonStyle.Primary)
+    );
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
+
+    await interaction.update({
+      content: `❌ Wrong answer! Try again:\n\n**What is ${question}?**`,
+      components: [row],
+    });
+  }
+}
+
 export async function handleHelp(interaction: ChatInputCommandInteraction): Promise<void> {
   const embed = new EmbedBuilder()
     .setTitle("🤖 AI Server Bot — Commands")
@@ -430,6 +637,7 @@ export async function handleHelp(interaction: ChatInputCommandInteraction): Prom
       { name: "🏗️ Server Setup", value: "`/setup-server <theme>` — AI builds a full server (Admin)\n`/preview-server <theme>` — Preview without creating anything", inline: false },
       { name: "🧩 Add Stuff", value: "`/add-role <description>` — AI creates a role (Admin)\n`/add-channel <description>` — AI creates a channel (Admin)", inline: false },
       { name: "🤖 AI Tools", value: "`/ai-chat <message>` — Chat with the AI assistant\n`/audit-server` — AI reviews your server and gives tips\n`/generate-rules <theme>` — AI writes your server rules (Admin)\n`/announce <topic>` — AI writes an announcement (Admin)\n`/create-poll <topic>` — AI creates a poll with emoji votes", inline: false },
+      { name: "🔐 Verification", value: "`/setup-verification [type] [member_role]` — Set up button or captcha verification (Admin)\nNew members get **Unverified** role → can only see #verify → click to get **Member** role", inline: false },
     )
     .setFooter({ text: "Powered by Groq · Llama 3.3 70B" })
     .setTimestamp();
